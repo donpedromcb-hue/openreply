@@ -39,6 +39,17 @@ const {
     instagramAccount: {
       findUnique: vi.fn(),
     },
+    emailRequest: {
+      findMany: vi.fn(),
+      upsert: vi.fn(),
+      updateMany: vi.fn(),
+      update: vi.fn(),
+    },
+    lead: {
+      findUnique: vi.fn(),
+      upsert: vi.fn(),
+      update: vi.fn(),
+    },
     operationalEvent: {
       create: vi.fn(),
     },
@@ -240,6 +251,13 @@ beforeEach(() => {
 
   mockPrisma.automation.findMany.mockResolvedValue([mockAutomation]);
   mockPrisma.automation.findFirst.mockResolvedValue(null);
+  mockPrisma.emailRequest.findMany.mockResolvedValue([]);
+  mockPrisma.emailRequest.upsert.mockResolvedValue({});
+  mockPrisma.emailRequest.updateMany.mockResolvedValue({ count: 1 });
+  mockPrisma.emailRequest.update.mockResolvedValue({});
+  mockPrisma.lead.findUnique.mockResolvedValue(null);
+  mockPrisma.lead.upsert.mockResolvedValue({ id: "lead_1" });
+  mockPrisma.lead.update.mockResolvedValue({});
   mockPrisma.dmLog.findUnique.mockResolvedValue(null);
   mockPrisma.dmLog.create.mockResolvedValue({});
   // Two different lookups share findFirst: the cross-campaign private-reply
@@ -1581,6 +1599,139 @@ describe("DM Worker — DM keyword trigger", () => {
         create: expect.objectContaining({ status: "FAILED" }),
       })
     );
+  });
+});
+
+describe("DM Worker — email gate", () => {
+  const gated = {
+    ...mockAutomation,
+    name: "Book",
+    requireFollow: false,
+    dmTriggerEnabled: false,
+    followUpEnabled: false,
+    emailGateEnabled: true,
+    emailPromptMessage: "What's your email, {username}?",
+    emailRetryMessage: "Not an email, try again",
+  };
+
+  function emailMessageJob(messageText: string) {
+    return {
+      name: "process-message",
+      data: {
+        instagramAccountId: "ig_456",
+        accountConnectionId: "ig_account_row_1",
+        messageId: "mid_email",
+        messageText,
+        senderId: "commenter_999",
+      },
+      id: "message_job_email",
+      attemptsMade: 0,
+    };
+  }
+
+  const openRequest = {
+    id: "req_1",
+    automationId: "auto_789",
+    instagramAccountId: "ig_account_row_1",
+    igUserId: "commenter_999",
+    keyword: "LINK",
+    retries: 0,
+    fulfilledAt: null,
+    createdAt: new Date(),
+  };
+
+  it("asks for an email instead of sending the link on a comment", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([gated]);
+
+    await getProcessor()(createMockJob());
+
+    expect(mockSendPrivateReply).toHaveBeenCalledWith(
+      META_AUTH,
+      "ig_456",
+      "comment_555",
+      "What's your email, commenter_user?"
+    );
+    expect(mockPrisma.emailRequest.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          automationId: "auto_789",
+          igUserId: "commenter_999",
+          keyword: "LINK",
+        }),
+      })
+    );
+  });
+
+  it("sends the link straight away to someone who already gave an email", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([gated]);
+    mockPrisma.lead.findUnique.mockResolvedValue({ id: "lead_1" });
+
+    await getProcessor()(createMockJob());
+
+    expect(mockSendPrivateReply).toHaveBeenCalledWith(
+      META_AUTH,
+      "ig_456",
+      "comment_555",
+      "Hey commenter_user! Here is the link: https://example.com"
+    );
+    expect(mockPrisma.emailRequest.upsert).not.toHaveBeenCalled();
+  });
+
+  it("saves the email and sends the link when they reply with one", async () => {
+    mockPrisma.emailRequest.findMany.mockResolvedValue([openRequest]);
+    mockPrisma.automation.findMany.mockResolvedValue([gated]);
+
+    await getProcessor()(emailMessageJob("sure it's Ana.Perez@Gmail.com thanks"));
+
+    expect(mockSendDirectMessage).toHaveBeenCalledWith(
+      META_AUTH,
+      "ig_456",
+      "commenter_999",
+      "Hey commenter_user! Here is the link: https://example.com"
+    );
+    expect(mockPrisma.emailRequest.updateMany).toHaveBeenCalledWith({
+      where: { id: "req_1", fulfilledAt: null },
+      data: { fulfilledAt: expect.any(Date) },
+    });
+    expect(mockPrisma.lead.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          email: "ana.perez@gmail.com",
+          igUserId: "commenter_999",
+          keyword: "LINK",
+        }),
+      })
+    );
+  });
+
+  it("nudges once more when the reply is not an email", async () => {
+    mockPrisma.emailRequest.findMany.mockResolvedValue([openRequest]);
+    mockPrisma.automation.findMany.mockImplementation(
+      async (args: { where?: { dmTriggerEnabled?: boolean } } = {}) =>
+        args.where?.dmTriggerEnabled ? [] : [gated]
+    );
+
+    await getProcessor()(emailMessageJob("hola!"));
+
+    expect(mockSendDirectMessage).toHaveBeenCalledWith(
+      META_AUTH,
+      "ig_456",
+      "commenter_999",
+      "Not an email, try again"
+    );
+    expect(mockPrisma.lead.upsert).not.toHaveBeenCalled();
+  });
+
+  it("stops nudging after the retry limit", async () => {
+    mockPrisma.emailRequest.findMany.mockResolvedValue([{ ...openRequest, retries: 2 }]);
+    mockPrisma.automation.findMany.mockImplementation(
+      async (args: { where?: { dmTriggerEnabled?: boolean } } = {}) =>
+        args.where?.dmTriggerEnabled ? [] : [gated]
+    );
+
+    await getProcessor()(emailMessageJob("hola!"));
+
+    expect(mockSendDirectMessage).not.toHaveBeenCalled();
   });
 });
 

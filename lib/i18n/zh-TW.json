@@ -468,5 +468,9 @@
   "{name} Campaign Report": "{name} 活動報表",
   "{type} post": "{type} 貼文",
   "”": "」",
-  "← Campaigns": "← 返回活動列表"
+  "← Campaigns": "← 返回活動列表",
+  "ask for their email before sending the link": "ask for their email before sending the link",
+  "Reply with your email and I'll send you the link right away 🙏": "Reply with your email and I'll send you the link right away 🙏",
+  "Hmm, that doesn't look like an email 🤔 Could you send it again? (e.g. name@gmail.com)": "Hmm, that doesn't look like an email 🤔 Could you send it again? (e.g. name@gmail.com)",
+  "First message asks for the email; the second is sent if their reply isn't an email. The link goes out once they reply with one. People who already gave an email get the link straight away.": "First message asks for the email; the second is sent if their reply isn't an email. The link goes out once they reply with one. People who already gave an email get the link straight away."
 }

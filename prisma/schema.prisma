@@ -218,6 +218,12 @@ model Automation {
   // Minutes to wait after the link is delivered before sending the follow-up.
   // 0 sends it right away.
   followUpDelayMinutes Int @default(0)
+  // Email capture: before the link goes out, ask for an email in the DM and
+  // only send the link once a valid one is replied. Someone who already gave
+  // an email to this account gets the link straight away.
+  emailGateEnabled   Boolean @default(false)
+  emailPromptMessage String?
+  emailRetryMessage  String?
   publicReplyEnabled Boolean @default(false)
   publicReplyMessage String?
   publicReplyMessages String[] @default([])
@@ -444,4 +450,43 @@ model ZernioConnection {
 model PostbackDelivery {
   id String @id
   createdAt DateTime @default(now())
+}
+
+/// An email collected in a DM by an email-gated campaign. One per Instagram
+/// user per connected account; the latest email wins.
+model Lead {
+  id                 String    @id @default(cuid())
+  workspaceId        String
+  instagramAccountId String
+  igUserId           String
+  username           String?
+  email              String
+  automationId       String?
+  automationName     String?
+  keyword            String?
+  ghlContactId       String?
+  syncedAt           DateTime?
+  syncError          String?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  @@unique([instagramAccountId, igUserId])
+  @@index([workspaceId])
+}
+
+/// An email-gated campaign asked this user for their email and is waiting for
+/// the reply that unlocks the link.
+model EmailRequest {
+  id                 String    @id @default(cuid())
+  workspaceId        String
+  instagramAccountId String
+  automationId       String
+  igUserId           String
+  keyword            String?
+  retries            Int       @default(0)
+  fulfilledAt        DateTime?
+  createdAt          DateTime  @default(now())
+
+  @@unique([automationId, igUserId])
+  @@index([instagramAccountId, igUserId])
 }

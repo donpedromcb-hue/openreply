@@ -468,5 +468,9 @@
   "{name} Campaign Report": "Informe de la campaña {name}",
   "{type} post": "Publicación {type}",
   "”": "”",
-  "← Campaigns": "← Campañas"
+  "← Campaigns": "← Campañas",
+  "ask for their email before sending the link": "pedir su email antes de enviar el link",
+  "Reply with your email and I'll send you the link right away 🙏": "Respóndeme con tu email y te envío el link al toque 🙏",
+  "Hmm, that doesn't look like an email 🤔 Could you send it again? (e.g. name@gmail.com)": "Mmm, eso no parece un email 🤔 ¿Me lo envías de nuevo? (ej. nombre@gmail.com)",
+  "First message asks for the email; the second is sent if their reply isn't an email. The link goes out once they reply with one. People who already gave an email get the link straight away.": "El primer mensaje pide el email; el segundo se envía si la respuesta no es un email. El link sale cuando responden con uno. Quien ya dio su email recibe el link directo."
 }

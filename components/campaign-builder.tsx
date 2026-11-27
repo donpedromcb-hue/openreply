@@ -50,6 +50,9 @@ interface LoadedCampaign {
   followUpEnabled: boolean;
   followUpMessage: string | null;
   followUpDelayMinutes: number | null;
+  emailGateEnabled?: boolean;
+  emailPromptMessage?: string | null;
+  emailRetryMessage?: string | null;
   publicReplyEnabled: boolean;
   publicReplyMessage: string | null;
   publicReplyMessages: string[];
@@ -184,6 +187,9 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   const [followUpEnabled, setFollowUpEnabled] = useState(false);
   const [followUpMessage, setFollowUpMessage] = useState("");
   const [followUpDelayMinutes, setFollowUpDelayMinutes] = useState(0);
+  const [emailGateEnabled, setEmailGateEnabled] = useState(false);
+  const [emailPromptMessage, setEmailPromptMessage] = useState("");
+  const [emailRetryMessage, setEmailRetryMessage] = useState("");
 
   const [previewTab, setPreviewTab] = useState<PreviewTab>("dm");
 
@@ -293,6 +299,9 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         setFollowUpEnabled(c.followUpEnabled ?? false);
         setFollowUpMessage(c.followUpMessage ?? "");
         setFollowUpDelayMinutes(c.followUpDelayMinutes ?? 0);
+        setEmailGateEnabled(c.emailGateEnabled ?? false);
+        setEmailPromptMessage(c.emailPromptMessage ?? "");
+        setEmailRetryMessage(c.emailRetryMessage ?? "");
       })
       .catch(() => setNotFound(true))
       .finally(() => setLoading(false));
@@ -433,6 +442,9 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
       followUpEnabled,
       followUpMessage: followUpEnabled ? followUpMessage.trim() : "",
       followUpDelayMinutes: followUpEnabled ? followUpDelayMinutes : 0,
+      emailGateEnabled,
+      emailPromptMessage: emailGateEnabled ? emailPromptMessage.trim() : "",
+      emailRetryMessage: emailGateEnabled ? emailRetryMessage.trim() : "",
       isActive: activeValue,
     };
 
@@ -943,6 +955,40 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
             <p className="text-xs text-muted">
               {"{link}"} {t("inserts the tracked link;")} {"{username}"} {t("personalizes.")}
             </p>
+          </div>
+          <div className="mt-3 rounded-lg border border-border p-3">
+            <div className="flex items-center justify-between">
+              <span className="text-sm text-foreground">
+                {t("ask for their email before sending the link")}
+              </span>
+              <Toggle
+                on={emailGateEnabled}
+                onToggle={() => setEmailGateEnabled(!emailGateEnabled)}
+              />
+            </div>
+            {emailGateEnabled && (
+              <div className="mt-3 space-y-2">
+                <textarea
+                  value={emailPromptMessage}
+                  onChange={(e) => setEmailPromptMessage(e.target.value)}
+                  placeholder={t("Reply with your email and I'll send you the link right away 🙏")}
+                  rows={3}
+                  className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none resize-none"
+                  maxLength={1000}
+                />
+                <textarea
+                  value={emailRetryMessage}
+                  onChange={(e) => setEmailRetryMessage(e.target.value)}
+                  placeholder={t("Hmm, that doesn't look like an email 🤔 Could you send it again? (e.g. name@gmail.com)")}
+                  rows={2}
+                  className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none resize-none"
+                  maxLength={1000}
+                />
+                <p className="text-xs text-muted">
+                  {t("First message asks for the email; the second is sent if their reply isn't an email. The link goes out once they reply with one. People who already gave an email get the link straight away.")}
+                </p>
+              </div>
+            )}
           </div>
           <div className="mt-3 rounded-lg border border-border p-3">
             <div className="flex items-center justify-between">

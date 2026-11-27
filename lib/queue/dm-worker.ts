@@ -62,6 +62,16 @@ import {
 } from "@/lib/tracking/message";
 import { TRACKED_LINK_ORDER } from "@/lib/tracking/link-order";
 import { hashRecipientId } from "@/lib/tracking/server";
+import {
+  DEFAULT_EMAIL_PROMPT,
+  DEFAULT_EMAIL_RETRY,
+  EMAIL_REQUEST_TTL_MS,
+  MAX_EMAIL_RETRIES,
+  extractEmail,
+  hasLead,
+  openEmailRequest,
+  saveLead,
+} from "@/lib/leads/email-gate";
 
 import { ZernioApiError } from "@/lib/zernio/client";
 
@@ -726,6 +736,14 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
           : alreadyFollows !== true;
     }
 
+    // Email gate: when the link would go out now, ask for an email instead,
+    // unless this person already gave one to the account.
+    const askForEmail =
+      automation.emailGateEnabled &&
+      !useOpeningDm &&
+      !sendFollowPrompt &&
+      !(await hasLead(automation.instagramAccountId, commenterId));
+
     let claimed;
     try {
       claimed = await claimCommentDelivery(automation.id, commentId, "dm");
@@ -774,6 +792,26 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
           payload: `followcheck:${automation.id}`,
           postId: mediaId,
         });
+      } else if (askForEmail) {
+        await sendPrivateReply({
+          context: accessToken,
+          instagramAccountId: automation.instagramAccount.instagramId,
+          commentId: commentId,
+          message: renderMessageWithoutLink({
+            message: automation.emailPromptMessage || DEFAULT_EMAIL_PROMPT,
+            commenterName,
+          }),
+          postId: mediaId,
+        });
+        await openEmailRequest({
+          workspaceId: automation.workspaceId,
+          instagramAccountId: automation.instagramAccountId,
+          automationId: automation.id,
+          igUserId: commenterId,
+          keyword: matchResult.matchedKeyword,
+        }).catch((error) =>
+          console.error("[DM Worker] Failed to record email request:", formatError(error))
+        );
       } else if (automation.trackedLinks.length > 0) {
         // Try button template first; if Meta rejects it, fall back to inline links.
         const bodyText =
@@ -1259,6 +1297,38 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
     }
   }
 
+  // Email gate: the tap would reveal the link, so ask for an email first.
+  if (
+    automation.emailGateEnabled &&
+    !(await hasLead(automation.instagramAccountId, userId))
+  ) {
+    try {
+      await sendPostbackOnce({
+        operationId,
+        send: () =>
+          sendDirectMessage({
+            context: accessToken,
+            instagramAccountId: automation.instagramAccount.instagramId,
+            userId,
+            message: renderMessageWithoutLink({
+              message: automation.emailPromptMessage || DEFAULT_EMAIL_PROMPT,
+              commenterName,
+            }),
+          }),
+      });
+      await openEmailRequest({
+        workspaceId: automation.workspaceId,
+        instagramAccountId: automation.instagramAccountId,
+        automationId: automation.id,
+        igUserId: userId,
+        keyword: null,
+      });
+    } catch (error) {
+      console.log("[DM Worker] Failed to send email prompt:", formatError(error));
+    }
+    return;
+  }
+
   const usage = await reserveWorkspaceDMSend(automation.workspaceId);
   if (!usage.allowed) {
     await prisma.dmLog.upsert({
@@ -1448,6 +1518,205 @@ async function processFollowUp(job: Job<ProcessFollowUpJob>): Promise<void> {
 }
 
 /**
+ * Handle a DM from someone an email-gated campaign is waiting on. With an email
+ * in it: save the lead, send every pending campaign's link, and sync to GHL.
+ * Without one: nudge them (up to MAX_EMAIL_RETRIES times), unless the message
+ * is a keyword for a DM-triggered campaign, which then handles it as usual.
+ * Returns true when the message was consumed here.
+ */
+async function handleEmailReply(job: Job<ProcessMessageJob>): Promise<boolean> {
+  const { instagramAccountId, messageId, messageText, senderId } = job.data;
+
+  const requests = await prisma.emailRequest.findMany({
+    where: {
+      ...connectionScope(job.data),
+      igUserId: senderId,
+      fulfilledAt: null,
+      createdAt: { gte: new Date(Date.now() - EMAIL_REQUEST_TTL_MS) },
+    },
+    orderBy: { createdAt: "desc" },
+  });
+  if (!requests?.length) return false;
+
+  const automations = await prisma.automation.findMany({
+    where: {
+      id: { in: requests.map((r) => r.automationId) },
+      isActive: true,
+      instagramAccount: { instagramId: instagramAccountId },
+    },
+    include: {
+      instagramAccount: true,
+      trackedLinks: {
+        select: { slug: true, label: true, destinationUrl: true },
+        orderBy: TRACKED_LINK_ORDER,
+      },
+    },
+  });
+  const automationById = new Map(automations.map((a) => [a.id, a]));
+  const latest = requests.find((r) => automationById.has(r.automationId));
+  if (!latest) return false;
+  const latestAutomation = automationById.get(latest.automationId)!;
+  const account = latestAutomation.instagramAccount;
+  if (!hasInstagramCredentials(account)) return false;
+
+  let context: InstagramContext;
+  try {
+    context = await createInstagramContext(account, `${job.id}:email`);
+  } catch {
+    return false;
+  }
+
+  const email = extractEmail(messageText);
+
+  if (!email) {
+    // A keyword for a DM-triggered campaign goes through the normal path.
+    const dmCampaigns = await prisma.automation.findMany({
+      where: { instagramAccountId: account.id, dmTriggerEnabled: true, isActive: true },
+      select: { keywords: true, matchAnyWord: true, wholeWordMatch: true },
+    });
+    const isKeyword = dmCampaigns.some(
+      (c) =>
+        !c.matchAnyWord &&
+        matchKeywords(messageText, c.keywords, c.wholeWordMatch).matched
+    );
+    if (isKeyword) return false;
+
+    if (latest.retries >= MAX_EMAIL_RETRIES) return true;
+    const claimed = await prisma.emailRequest.updateMany({
+      where: { id: latest.id, retries: latest.retries },
+      data: { retries: { increment: 1 } },
+    });
+    if (claimed.count === 0) return true;
+    const commenterName = await resolveRecipientName({
+      context,
+      workspaceId: latestAutomation.workspaceId,
+      recipientId: senderId,
+    });
+    try {
+      await sendDirectMessage({
+        context,
+        instagramAccountId: account.instagramId,
+        userId: senderId,
+        message: renderMessageWithoutLink({
+          message: latestAutomation.emailRetryMessage || DEFAULT_EMAIL_RETRY,
+          commenterName,
+        }),
+      });
+    } catch (error) {
+      console.log("[DM Worker] Failed to send email retry prompt:", formatError(error));
+    }
+    return true;
+  }
+
+  const commenterName = await resolveRecipientName({
+    context,
+    workspaceId: latestAutomation.workspaceId,
+    recipientId: senderId,
+  });
+
+  // Each pending campaign (one per automation) gets its link once: claim the
+  // request first so a retried job cannot send it twice.
+  for (const request of requests) {
+    const automation = automationById.get(request.automationId);
+    if (!automation) continue;
+    const claimed = await prisma.emailRequest.updateMany({
+      where: { id: request.id, fulfilledAt: null },
+      data: { fulfilledAt: new Date() },
+    });
+    if (claimed.count === 0) continue;
+
+    const dedupeId = `email:${messageId}`;
+    try {
+      await sendRevealDirectMessage({
+        accessToken: context,
+        automation,
+        userId: senderId,
+        commenterName,
+        context: "email reply",
+      });
+    } catch (error) {
+      const sendError = classifySendError(error);
+      if (isConfirmedSendRejection(sendError)) {
+        await prisma.emailRequest
+          .update({ where: { id: request.id }, data: { fulfilledAt: null } })
+          .catch(() => {});
+      }
+      await prisma.dmLog
+        .upsert({
+          where: { automationId_commentId: { automationId: automation.id, commentId: dedupeId } },
+          create: {
+            workspaceId: automation.workspaceId,
+            automationId: automation.id,
+            instagramAccountId: automation.instagramAccountId,
+            commenterId: senderId,
+            commenterName,
+            commentText: messageText,
+            commentId: dedupeId,
+            matchedKeyword: request.keyword,
+            status: "FAILED",
+            errorMessage: formatError(sendError),
+            dmDeliveryUnconfirmed: isDeliveryUnconfirmed(sendError),
+          },
+          update: {
+            status: "FAILED",
+            errorMessage: formatError(sendError),
+            dmDeliveryUnconfirmed: isDeliveryUnconfirmed(sendError),
+          },
+        })
+        .catch(() => {});
+      throw sendError;
+    }
+
+    await prisma.dmLog.upsert({
+      where: { automationId_commentId: { automationId: automation.id, commentId: dedupeId } },
+      create: {
+        workspaceId: automation.workspaceId,
+        automationId: automation.id,
+        instagramAccountId: automation.instagramAccountId,
+        commenterId: senderId,
+        commenterName,
+        commentText: messageText,
+        commentId: dedupeId,
+        matchedKeyword: request.keyword,
+        status: "SENT",
+        dmSentAt: new Date(),
+      },
+      update: { status: "SENT", dmSentAt: new Date(), errorMessage: null },
+    });
+
+    if (automation.followUpEnabled && automation.followUpMessage?.trim()) {
+      await getDMQueue().add(
+        FOLLOWUP_JOB_NAME,
+        {
+          instagramAccountId: automation.instagramAccount.instagramId,
+          accountConnectionId: automation.instagramAccountId,
+          userId: senderId,
+          automationId: automation.id,
+          commenterName,
+        },
+        {
+          delay: Math.max(0, automation.followUpDelayMinutes ?? 0) * 60_000,
+          jobId: `followup_${automation.id}_${senderId}`,
+        }
+      );
+    }
+  }
+
+  await saveLead({
+    workspaceId: latestAutomation.workspaceId,
+    instagramAccountId: account.id,
+    igUserId: senderId,
+    username: commenterName,
+    email,
+    automationId: latestAutomation.id,
+    automationName: latestAutomation.name,
+    keyword: latest.keyword,
+    accountUsername: account.username,
+  });
+  return true;
+}
+
+/**
  * Reply to an inbound DM whose text matches a campaign's keywords.
  *
  * The user has messaged us, so the conversation is already open: this path
@@ -1457,6 +1726,10 @@ async function processFollowUp(job: Job<ProcessFollowUpJob>): Promise<void> {
  */
 async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
   const { instagramAccountId, messageId, messageText, senderId } = job.data;
+
+  // A reply to an email request is handled first: it either unlocks the link
+  // or gets a "that's not an email" nudge.
+  if (await handleEmailReply(job)) return;
 
   const automations = await prisma.automation.findMany({
     where: {
@@ -1592,6 +1865,10 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
           ? follows === false
           : follows !== true;
     }
+    const askForEmail =
+      automation.emailGateEnabled &&
+      !sendFollowPrompt &&
+      !(await hasLead(automation.instagramAccountId, senderId));
 
     const usage = await reserveWorkspaceDMSend(automation.workspaceId);
     if (!usage.allowed) {
@@ -1630,6 +1907,23 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
           text: promptText,
           buttonTitle: automation.followPromptButtonLabel || "I'm following ✅",
           payload: `followcheck:${automation.id}`,
+        });
+      } else if (askForEmail) {
+        await sendDirectMessage({
+          context: accessToken,
+          instagramAccountId: automation.instagramAccount.instagramId,
+          userId: senderId,
+          message: renderMessageWithoutLink({
+            message: automation.emailPromptMessage || DEFAULT_EMAIL_PROMPT,
+            commenterName,
+          }),
+        });
+        await openEmailRequest({
+          workspaceId: automation.workspaceId,
+          instagramAccountId: automation.instagramAccountId,
+          automationId: automation.id,
+          igUserId: senderId,
+          keyword: matchResult.matchedKeyword,
         });
       } else {
         await sendRevealDirectMessage({
