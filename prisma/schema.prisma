@@ -224,6 +224,15 @@ model Automation {
   emailGateEnabled   Boolean @default(false)
   emailPromptMessage String?
   emailRetryMessage  String?
+  // Email page: the DM links to /e/<id>, a page that asks for an email and
+  // then sends the person on to emailPageDestination. Works without reading
+  // DM replies, so it needs no extra Meta permission.
+  emailPageEnabled     Boolean @default(false)
+  emailPageLang        String  @default("es")
+  emailPageTitle       String?
+  emailPageText        String?
+  emailPageButton      String?
+  emailPageDestination String?
   publicReplyEnabled Boolean @default(false)
   publicReplyMessage String?
   publicReplyMessages String[] @default([])

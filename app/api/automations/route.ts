@@ -52,6 +52,12 @@ const createAutomationSchema = z
     emailGateEnabled: z.boolean().optional().default(false),
     emailPromptMessage: z.string().max(1000).optional().nullable(),
     emailRetryMessage: z.string().max(1000).optional().nullable(),
+    emailPageEnabled: z.boolean().optional().default(false),
+    emailPageLang: z.enum(["es", "en"]).optional().default("es"),
+    emailPageTitle: z.string().max(200).optional().nullable(),
+    emailPageText: z.string().max(1000).optional().nullable(),
+    emailPageButton: z.string().max(60).optional().nullable(),
+    emailPageDestination: z.string().url().max(2000).optional().nullable().or(z.literal("")),
     publicReplyEnabled: z.boolean().optional().default(false),
     publicReplyMessage: z.string().max(1000).optional().nullable(),
     publicReplyMessages: z
@@ -117,6 +123,12 @@ const updateAutomationSchema = z.object({
   emailGateEnabled: z.boolean().optional(),
   emailPromptMessage: z.string().max(1000).optional().nullable(),
   emailRetryMessage: z.string().max(1000).optional().nullable(),
+  emailPageEnabled: z.boolean().optional(),
+  emailPageLang: z.enum(["es", "en"]).optional(),
+  emailPageTitle: z.string().max(200).optional().nullable(),
+  emailPageText: z.string().max(1000).optional().nullable(),
+  emailPageButton: z.string().max(60).optional().nullable(),
+  emailPageDestination: z.string().url().max(2000).optional().nullable().or(z.literal("")),
   publicReplyEnabled: z.boolean().optional(),
   publicReplyMessage: z.string().max(1000).optional().nullable(),
   publicReplyMessages: z.array(z.string().max(1000)).max(10).optional(),
@@ -420,6 +432,12 @@ export async function POST(request: NextRequest) {
       emailRetryMessage: parsed.data.emailGateEnabled
         ? parsed.data.emailRetryMessage || null
         : null,
+      emailPageEnabled: parsed.data.emailPageEnabled,
+      emailPageLang: parsed.data.emailPageLang,
+      emailPageTitle: parsed.data.emailPageTitle || null,
+      emailPageText: parsed.data.emailPageText || null,
+      emailPageButton: parsed.data.emailPageButton || null,
+      emailPageDestination: parsed.data.emailPageDestination || null,
       publicReplyEnabled: parsed.data.publicReplyEnabled,
       publicReplyMessages: parsed.data.publicReplyEnabled
         ? publicReplyList
@@ -536,6 +554,9 @@ export async function PATCH(request: NextRequest) {
   if (automationData.followUpEnabled === false) {
     automationData.followUpMessage = null;
     automationData.followUpDelayMinutes = 0;
+  }
+  if (automationData.emailPageDestination === "") {
+    automationData.emailPageDestination = null;
   }
   if (automationData.emailGateEnabled === false) {
     automationData.emailPromptMessage = null;
