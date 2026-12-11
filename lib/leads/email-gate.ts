@@ -120,6 +120,37 @@ function tagSlug(value: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
+// Newsletter language per connected Instagram account, sent to GoHighLevel as a
+// `lang-<code>` tag so English and Spanish leads get the right newsletter.
+// GHL_LANGUAGE_BY_ACCOUNT ("account:en,other:es") overrides these defaults.
+const DEFAULT_LANGUAGE_BY_ACCOUNT: Record<string, string> = {
+  pressbreathe: "en",
+  yogadetox_school: "es",
+};
+
+/** The newsletter language for a connected account, or null when unknown. */
+export function leadLanguage(accountUsername: string | null): string | null {
+  if (!accountUsername) return null;
+  const map = { ...DEFAULT_LANGUAGE_BY_ACCOUNT };
+  for (const pair of (process.env.GHL_LANGUAGE_BY_ACCOUNT ?? "").split(",")) {
+    const [account, lang] = pair.split(":").map((part) => part?.trim().toLowerCase());
+    if (account && lang) map[account] = lang;
+  }
+  return map[accountUsername.toLowerCase()] ?? null;
+}
+
+/** The tags a lead gets in GoHighLevel. */
+export function ghlTags(input: LeadInput): string[] {
+  const lang = leadLanguage(input.accountUsername);
+  return [
+    "instagram-dm",
+    lang ? `lang-${tagSlug(lang)}` : null,
+    input.accountUsername ? `ig-${tagSlug(input.accountUsername)}` : null,
+    input.keyword ? `keyword-${tagSlug(input.keyword)}` : null,
+    input.automationName ? `campaign-${tagSlug(input.automationName)}` : null,
+  ].filter((tag): tag is string => Boolean(tag));
+}
+
 /**
  * Create or update the contact in GoHighLevel (API v2, private integration
  * token). Returns undefined when GHL_API_TOKEN / GHL_LOCATION_ID are not set.
@@ -129,12 +160,7 @@ async function syncLeadToGhl(input: LeadInput): Promise<string | null | undefine
   const locationId = process.env.GHL_LOCATION_ID?.trim();
   if (!token || !locationId) return undefined;
 
-  const tags = [
-    "instagram-dm",
-    input.accountUsername ? `ig-${tagSlug(input.accountUsername)}` : null,
-    input.keyword ? `keyword-${tagSlug(input.keyword)}` : null,
-    input.automationName ? `campaign-${tagSlug(input.automationName)}` : null,
-  ].filter((tag): tag is string => Boolean(tag));
+  const tags = ghlTags(input);
 
   const response = await fetch(
     "https://services.leadconnectorhq.com/contacts/upsert",
